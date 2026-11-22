@@ -78,6 +78,10 @@ class FakeUno:
         if self.echo:
             print(f"[BEEP] {frequency}Hz {milliseconds}ms", flush=True)
 
+    def rest(self, milliseconds):
+        if self.echo:
+            print(f"[REST] {milliseconds}ms", flush=True)
+
     def door(self, open_):
         if self.echo:
             print(f"[SERVO] {'OPEN' if open_ else 'LOCK'}", flush=True)

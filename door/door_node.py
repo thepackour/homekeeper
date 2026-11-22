@@ -30,7 +30,7 @@ log = logging.getLogger("door")
 # 시간 (초)
 FACE_WAIT_SEC = 3          # 카드를 댄 뒤 얼굴을 기다리는 시간 (등록된 얼굴이 보이면 바로 넘어감)
 FACE_BEFORE_SEC = 3        # 카드를 대기 직전에 본 얼굴도 인정
-FACE_OK_SEC = 1            # 등록된 얼굴이면 LCD에 "YUNGYO FACE OK"를 이만큼 보여 준다
+FACE_RESULT_SEC = 2        # 얼굴 결과("YUNGYO FACE OK" / "FACE CHECK FAIL")를 LCD에 이만큼 보여 준다
 PASSWORD_TIMEOUT_SEC = 20  # 리모컨을 이만큼 안 누르면 취소
 APPROVE_TIMEOUT_SEC = 60   # 월패드 허락을 기다리는 시간
 OPEN_SEC = 5               # 제안서: 개방 5초 후 자동 잠김
@@ -55,6 +55,7 @@ MAX_PASSWORD_LEN = 8
 KEY_BEEP = ((2093, 40),)
 OK_BEEP = ((1568, 120),)
 ERROR_BEEP = ((440, 300),)
+FACE_FAIL_BEEP = ((880, 150), (0, 120), (880, 150), (0, 120), (880, 150))  # 0 Hz = 쉬는 틈 (삐 삐 삐)
 OPEN_MELODY = ((1047, 100), (1319, 100), (1568, 160))
 ALARM = ((880, 400), (660, 400), (880, 400), (660, 400))
 
@@ -68,7 +69,7 @@ class Door:
         self.loiter = loiter
         self.labels = load_ir_labels()
         self.screen = ["", ""]
-        self.state = "idle"       # idle / face / face_ok / password / approve / open / message
+        self.state = "idle"       # idle / face / face_result / password / approve / open / message
         self.deadline = 0.0
         self.locked_until = 0.0
         self.pw_errors = 0        # 성공할 때까지 쌓이는 비밀번호 오류 횟수
@@ -78,6 +79,7 @@ class Door:
         self.card_time = 0.0
         self.face = "none"
         self.score = 0
+        self.last_cm = -1         # 마지막 초음파 거리 (cm, 못 재면 -1). 대기 화면 오른쪽 아래에 보여 준다
         self.method = "card"
         self.typed = ""
 
@@ -132,7 +134,10 @@ class Door:
 
     def sound(self, notes):
         for frequency, milliseconds in notes:
-            self.uno.beep(frequency, milliseconds)
+            if frequency:
+                self.uno.beep(frequency, milliseconds)
+            else:
+                self.uno.rest(milliseconds)  # 다음 소리를 이만큼 늦게 보낸다
 
     def message(self, now, top, bottom="", notes=None, seconds=MESSAGE_SEC):
         self.state, self.deadline = "message", now + seconds
@@ -150,7 +155,8 @@ class Door:
         if now < self.locked_until:
             self.show(top, f"LOCKED {int(self.locked_until - now) + 1}S")
         else:
-            self.show(top, "TAP CARD")
+            distance = f"{self.last_cm}cm" if self.last_cm >= 0 else "--"
+            self.show(top, f"TAP CARD{distance:>8}")  # 예: "TAP CARD    25cm"
 
     # ---------- 우노 메시지 ----------
 
@@ -213,6 +219,7 @@ class Door:
         self.sound(KEY_BEEP)
 
     def distance(self, cm, now):
+        self.last_cm = cm
         if self.state != "idle":  # 인증 중이거나 문이 열려 있을 때는 서성임으로 세지 않는다
             self.loiter.hold(now)
             return
@@ -245,8 +252,8 @@ class Door:
             if self.face == "match":
                 self.show_face_ok(now)
             elif now >= self.deadline:
-                self.after_face(now)
-        elif self.state == "face_ok":
+                self.show_face_fail(now)
+        elif self.state == "face_result":
             if now >= self.deadline:
                 self.after_face(now)
         elif self.state == "password":
@@ -297,8 +304,16 @@ class Door:
         """등록된 얼굴을 보면 누구인지 LCD에 잠깐 보여 주고 다음 단계로 간다."""
         name = (self.faces.last_name or "").upper()[:8]  # " FACE OK"까지 16칸에 맞춘다
         log.info("Face match: %s", name)
-        self.state, self.deadline = "face_ok", now + FACE_OK_SEC
+        self.state, self.deadline = "face_result", now + FACE_RESULT_SEC
         self.show(f"{name} FACE OK", "")
+
+    def show_face_fail(self, now):
+        """기다리는 동안 등록된 얼굴을 못 보면 부저 3번과 실패를 알리고 다음 단계(점수 +2)로 간다."""
+        reason = "UNKNOWN FACE" if self.face == "mismatch" else "NO FACE SEEN"
+        log.info("Face check failed: %s", self.face)
+        self.state, self.deadline = "face_result", now + FACE_RESULT_SEC
+        self.show("FACE CHECK FAIL", reason)
+        self.sound(FACE_FAIL_BEEP)
 
     def after_face(self, now):
         self.score = self.risk_score(now)
