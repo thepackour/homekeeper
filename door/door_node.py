@@ -383,7 +383,6 @@ def main():
     if args.broker:
         host, _, port = args.broker.partition(":")
         config = {**load_config(), "brokers": [{"host": host, "port": int(port or 1883)}]}
-    node = Node("door", config)
 
     faces = None
     if not args.no_camera:
@@ -396,6 +395,9 @@ def main():
         from uno_link import Uno
         uno = Uno(args.port)
 
+    # 노드는 카메라·우노 준비가 끝난 뒤 만든다. 허브를 기다리는 3초(failover_sec)가 노드를 만들 때부터
+    # 세어지므로, 먼저 만들면 준비 시간에 3초를 다 써서 부팅 직후 허브가 조금만 늦어도 예비로 넘어간다.
+    node = Node("door", config)
     door = Door(uno, node, faces, data, LoiterWatch())
     node.start()
     log.info("Door ready. Uno: %s, camera: %s, broker: %s. Quit: Ctrl+C",
