@@ -55,6 +55,7 @@ python door_node.py --fake --no-camera --broker localhost
 
 1. 카드를 댄다. 등록 안 된 카드는 `UNKNOWN CARD`.
 2. 카메라가 얼굴을 최대 3초 본다 (카드 대기 직전 3초에 본 얼굴도 인정).
+   등록된 얼굴이면 LCD에 `YUNGYO FACE OK`처럼 누구인지 1초 보여 준다.
 3. 위험 점수를 매긴다 (제안서 7.3).
 
    | 요소 | 점수 |
