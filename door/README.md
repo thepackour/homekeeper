@@ -71,7 +71,7 @@ python door_node.py --fake --no-camera --broker localhost
    4점 이상이나 경보 중(의심 단계 3)에는 비밀번호 뒤 월패드·폰 허락까지 받는다.
    네트워크가 끊겼으면 점수와 상관없이 비밀번호를 묻는다.
    LCD 첫 줄에 점수가 같이 나온다: `PASSWORD RISK 2`, `WRONG 1/3 RISK 3`, `APPROVAL RISK 4`.
-5. 문 열림: 서보가 열림 각도로 돌고 LCD `DOOR OPEN RISK 0` 5초 → 서보가 잠김 각도로 돌아오고 `DOOR LOCKED`.
+5. 문 열림: 서보가 열림 각도로 돌고 LCD `DOOR OPEN RISK 0` 10초 → 서보가 잠김 각도로 돌아오고 `DOOR LOCKED`.
 
 - 출입에 성공하면 그 전의 서성임은 본인이었다고 보고 다음 출입 점수에서 뺀다.
 
@@ -102,5 +102,5 @@ python door_node.py --fake --no-camera --broker localhost
 |---|---|---|
 | 서성임 거리 / 시작까지 머무는 시간 | 50cm 안 / 5초 | `loiter.py` 맨 위 |
 | 떠난 것으로 보는 시간 | 3초 | `loiter.py` |
-| 문 열림 시간, 허락 대기, 잠금 시간 | 5초, 60초, 30초 | `door_node.py` 맨 위 |
+| 문 열림 시간, 허락 대기, 잠금 시간 | 10초, 60초, 30초 | `door_node.py` 맨 위 |
 | 서보 잠김 / 열림 각도 | 0도 / 90도 | `door_uno/door_uno.ino` 맨 위 |

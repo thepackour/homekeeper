@@ -4,7 +4,7 @@
 월패드나 폰이 보내는 출입 허락(home/cmd/approve {"ok":1})은 현관이 직접 듣고 문을 연다. 허브는 기록만 한다.
 인증 결과, 문 열림, 나가기 버튼, 서성임, 방문자 사진을 MQTT로 보낸다.
 규약은 docs/mqtt.md, 위험 점수 기준은 제안서 7.3을 따른다.
-문 열림은 서보(SG90)가 걸쇠를 돌리고, LCD 글자와 부저로도 알린다. 5초 뒤 다시 잠근다.
+문 열림은 서보(SG90)가 걸쇠를 돌리고, LCD 글자와 부저로도 알린다. 10초 뒤 다시 잠근다.
 
 Pi:     python3 door_node.py
 노트북: python door_node.py --fake --no-camera --broker localhost
@@ -33,7 +33,7 @@ FACE_BEFORE_SEC = 3        # 카드를 대기 직전에 본 얼굴도 인정
 FACE_RESULT_SEC = 2        # 얼굴 결과("YUNGYO FACE OK" / "FACE CHECK FAIL")를 LCD에 이만큼 보여 준다
 PASSWORD_TIMEOUT_SEC = 20  # 리모컨을 이만큼 안 누르면 취소
 APPROVE_TIMEOUT_SEC = 60   # 월패드 허락을 기다리는 시간
-OPEN_SEC = 5               # 제안서: 개방 5초 후 자동 잠김
+OPEN_SEC = 10              # 문(서보) 열림 유지 시간. 지나면 자동 잠김 (제안서 5초 → 11-22 시연 편의로 10초)
 MESSAGE_SEC = 2            # "UNKNOWN CARD" 같은 안내를 보여 주는 시간
 LOCKOUT_SEC = 30           # 비밀번호 3번 틀리면 이만큼 카드를 받지 않음
 LOITER_MEMORY_SEC = 600    # 제안서: 10분 안에 서성임이 있었으면 +2
