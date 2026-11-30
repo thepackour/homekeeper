@@ -3,6 +3,8 @@
 카드 → 얼굴 확인 → (위험 점수에 따라) 리모컨 비밀번호 → (점수가 높으면) 월패드 허락 → 문 열림.
 월패드나 폰이 보내는 출입 허락(home/cmd/approve {"ok":1})은 현관이 직접 듣고 문을 연다. 허브는 기록만 한다.
 인증 결과, 문 열림, 나가기 버튼, 서성임, 방문자 사진을 MQTT로 보낸다.
+서성임은 초음파 50cm 안 + 카메라에 사람이 보일 때만 센다 (loiter.py, person_check.py).
+대기 화면은 1초마다 다시 쓴다: 첫 줄 사람·서성임 상태(PERSON 3s / STAYING 12s), 둘째 줄 초음파 거리.
 규약은 docs/mqtt.md, 위험 점수 기준은 제안서 7.3을 따른다.
 문 열림은 서보(SG90)가 걸쇠를 돌리고, LCD 글자와 부저로도 알린다. 10초 뒤 다시 잠근다.
 
@@ -37,6 +39,8 @@ OPEN_SEC = 10              # 문(서보) 열림 유지 시간. 지나면 자동 
 MESSAGE_SEC = 2            # "UNKNOWN CARD" 같은 안내를 보여 주는 시간
 LOCKOUT_SEC = 30           # 비밀번호 3번 틀리면 이만큼 카드를 받지 않음
 LOITER_MEMORY_SEC = 600    # 제안서: 10분 안에 서성임이 있었으면 +2
+PERSON_HOLD_SEC = 2        # 카메라가 이 시간 안에 사람을 봤으면 "사람 있음" (1초에 한 번 보고, 한 번 놓쳐도 이어지게)
+IDLE_REFRESH_SEC = 1       # 대기 화면(사람·서성임 상태, 거리)을 다시 쓰는 간격
 
 # 위험 점수 (제안서 7.3)
 SCORE_NIGHT = 2            # 새벽 0~6시
@@ -80,6 +84,9 @@ class Door:
         self.face = "none"
         self.score = 0
         self.last_cm = -1         # 마지막 초음파 거리 (cm, 못 재면 -1). 대기 화면 오른쪽 아래에 보여 준다
+        self.person = False       # 카메라에 사람이 보이는지 (마지막으로 본 값)
+        self.idle_lines = ("", "")
+        self.idle_next = 0.0      # 대기 화면을 다음에 다시 쓸 시각
         self.method = "card"
         self.typed = ""
 
@@ -151,12 +158,39 @@ class Door:
         return full if len(full) <= 16 else f"{text} R{self.score}"
 
     def show_idle(self, now):
-        top = "HOMEKEEPER" if self.node.connected else "HOMEKEEPER (OFF)"
-        if now < self.locked_until:
-            self.show(top, f"LOCKED {int(self.locked_until - now) + 1}S")
+        """대기 화면. 글자는 1초에 한 번만 새로 만들고, 다른 화면에서 돌아오면 바로 다시 그린다."""
+        if now >= self.idle_next:
+            # 1초 간격을 지켜서 초가 건너뛰지 않게. 다른 화면에 있다 돌아왔으면 지금부터 다시 센다
+            on_time = now - self.idle_next < IDLE_REFRESH_SEC
+            self.idle_next = (self.idle_next if on_time else now) + IDLE_REFRESH_SEC
+            if now < self.locked_until:
+                bottom = f"LOCKED {int(self.locked_until - now) + 1}S"
+            else:
+                distance = f"{self.last_cm}cm" if self.last_cm >= 0 else "--"
+                bottom = f"TAP CARD{distance:>8}"  # 예: "TAP CARD    25cm"
+            self.idle_lines = (self.status_line(now), bottom)
+        self.show(*self.idle_lines)
+
+    def status_line(self, now):
+        """대기 화면 첫 줄: HOMEKEEPER / PERSON (멀리) / PERSON 3s (50cm 안, 5초 세는 중)
+        / STAYING 12s (서성임) / STAYING 34s !! (30초 넘음). 허브 연결이 끊기면 끝에 OFF."""
+        stayed = self.loiter.stayed(now)
+        seconds = int(stayed + 0.01) if stayed is not None else 0  # 0.9999초가 0으로 내려가지 않게
+        if self.loiter.active:
+            text = f"STAYING {seconds}s" + (" !!" if self.loiter.state == "over30" else "")
+        elif stayed is not None:
+            text = f"{'PERSON' if self.can_see_people else 'NEAR'} {seconds}s"  # 카메라가 없으면 NEAR
+        elif self.person:
+            text = "PERSON"
         else:
-            distance = f"{self.last_cm}cm" if self.last_cm >= 0 else "--"
-            self.show(top, f"TAP CARD{distance:>8}")  # 예: "TAP CARD    25cm"
+            text = "HOMEKEEPER"
+        if not self.node.connected:
+            if text == "HOMEKEEPER":
+                return "HOMEKEEPER (OFF)"
+            if len(text) > 12:
+                text = text.replace(" !!", "!")
+            text = f"{text[:12]} OFF"
+        return text
 
     # ---------- 우노 메시지 ----------
 
@@ -218,12 +252,28 @@ class Door:
         self.show(self.screen[0], "PW:" + "*" * len(self.typed))
         self.sound(KEY_BEEP)
 
+    @property
+    def can_see_people(self):
+        """카메라로 사람 확인을 할 수 있나. 못 하면 서성임은 초음파만 본다."""
+        return self.faces is not None and self.faces.sees_people
+
+    def check_person(self, now):
+        """카메라에 최근 PERSON_HOLD_SEC 안에 사람이 보였나. 사람 확인을 못 하면 초음파만 보도록 True."""
+        if not self.can_see_people:
+            return True
+        person = self.faces.person_since(now - PERSON_HOLD_SEC)
+        if person != self.person:
+            log.info("Camera: person %s", "seen" if person else "gone")
+            self.person = person
+        return person
+
     def distance(self, cm, now):
         self.last_cm = cm
+        person = self.check_person(now)
         if self.state != "idle":  # 인증 중이거나 문이 열려 있을 때는 서성임으로 세지 않는다
             self.loiter.hold(now)
             return
-        event = self.loiter.update(cm, now)
+        event = self.loiter.update(cm, now, person)
         if event is None:
             return
         self.publish("home/door/loiter", {"state": event})
@@ -415,8 +465,9 @@ def main():
     node = Node("door", config)
     door = Door(uno, node, faces, data, LoiterWatch())
     node.start()
-    log.info("Door ready. Uno: %s, camera: %s, broker: %s. Quit: Ctrl+C",
-             uno.port, "off" if faces is None else "on", node.broker["host"])
+    log.info("Door ready. Uno: %s, camera: %s, person check: %s, broker: %s. Quit: Ctrl+C",
+             uno.port, "off" if faces is None else "on", "on" if door.can_see_people else "off (ultrasonic only)",
+             node.broker["host"])
     try:
         while True:
             line = uno.read_line()  # 최대 0.05초 기다린다

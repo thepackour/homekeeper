@@ -10,8 +10,10 @@ Pi 400 + 우노. 우노는 부품만 다루고, 판단은 Pi의 `door_node.py`�
 | `door_uno/door_uno.ino` | 우노: LCD, 부저, 나가기 버튼, IR 리모컨, 초음파, 카드 리더 RC522, 서보 SG90 |
 | `door_node.py` | 현관 메인 프로그램 (카드, 비밀번호, 얼굴, 허락, 서성임 → MQTT) |
 | `door_setup.py` | 카드와 리모컨 비밀번호 등록 → `door_data.json` (git 제외) |
-| `face_watch.py` | 카메라로 얼굴 확인, 방문자 사진 만들기 |
-| `loiter.py` | 초음파 거리로 서성임 판단 |
+| `face_watch.py` | 카메라로 얼굴 확인, 사람 확인, 방문자 사진 만들기 |
+| `person_check.py` | 카메라 화면에 사람이 있는지 (EfficientDet-Lite0) |
+| `convert_person_model.py` | 사람 모델을 Pi용 onnx로 바꾸기 (노트북에서 한 번) |
+| `loiter.py` | 초음파 거리 + 카메라 사람 확인으로 서성임 판단 |
 | `uno_link.py`, `fake_uno.py` | 우노 연결 / 우노 없이 키보드로 시험 |
 | `enroll.py`, `recognize.py`, `face_common.py` | 얼굴 등록, 확인 (`face_db/`, `models/`는 git 제외) |
 | `test_uno.py` | 우노 부품 확인 |
@@ -26,10 +28,13 @@ Pi 400 + 우노. 우노는 부품만 다루고, 판단은 Pi의 `door_node.py`�
    ```bash
    git clone https://github.com/thepackour/homekeeper.git
    sudo apt install -y python3-serial python3-opencv
-   pip3 install --break-system-packages "paho-mqtt>=2"
+   pip3 install --break-system-packages "paho-mqtt>=2" onnxruntime
    ```
 3. `common/secrets.example.json`을 `common/secrets.json`으로 복사하고 door 비밀번호를 넣는다.
-4. `door/models/`에 YuNet, SFace 모델(OpenCV Zoo)을 넣는다.
+4. `door/models/`에 모델을 넣는다.
+   - 얼굴: YuNet, SFace (OpenCV Zoo)
+   - 사람: `efficientdet_lite0.onnx`. 노트북에서 `convert_person_model.py`로 만든다(파일 맨 위 설명 참고).
+     없으면 서성임은 초음파만으로 판단한다.
 5. 등록 (현관 프로그램이 꺼져 있을 때. 우노 포트를 같이 쓸 수 없음)
    ```bash
    cd homekeeper/door
@@ -79,6 +84,30 @@ python door_node.py --fake --no-camera --broker localhost
 - 나가기 버튼은 언제나 문을 연다.
 - 월패드·폰의 출입 허락(`home/cmd/approve {"ok":1}`)은 현관이 직접 듣고 문을 연다. 허브는 기록만 한다.
 
+## 서성임
+
+초음파 50cm 안 **그리고** 카메라에 사람이 보일 때만 "문 앞에 있음"으로 센다.
+초음파만 보면 문 앞에 둔 택배 상자도 서성임이 되고, 카메라만 보면 복도 멀리 있는 사람도 세기 때문이다.
+
+- 카메라는 얼굴 인식 웹캠을 같이 쓴다. 사람 확인은 1초에 한 번, 최근 2초 안에 봤으면 "사람 있음".
+  바짝 붙어서 몸이 잘리면 사람 모델이 놓칠 수 있어서, 얼굴이 보여도 사람으로 친다.
+- 5초 있으면 서성임 시작(방문자 사진 전송), 30초 넘으면 `over30`, 3초 안 보이면 끝.
+- 카메라나 사람 모델이 없으면 예전처럼 초음파만 본다.
+- 대기 화면은 1초마다 다시 쓴다.
+
+  | 상황 | 첫 줄 | 둘째 줄 |
+  |---|---|---|
+  | 아무도 없음 | `HOMEKEEPER` | `TAP CARD    80cm` |
+  | 사람이 보임 (50cm 밖) | `PERSON` | `TAP CARD    90cm` |
+  | 50cm 안, 5초 세는 중 | `PERSON 3s` | `TAP CARD    40cm` |
+  | 서성임 (5초 넘음) | `STAYING 12s` | `TAP CARD    35cm` |
+  | 30초 넘음 | `STAYING 34s !!` | `TAP CARD    30cm` |
+
+  허브 연결이 끊기면 첫 줄 끝에 `OFF`, 카메라가 없으면 `PERSON 3s` 대신 `NEAR 3s`.
+- 사람 확인이 켜졌는지, 한 장에 몇 ms 걸리는지는 현관 프로그램 기록의 `person check: on`, `Person check: 122 ms per frame` 줄로 본다
+  (Pi 400에서 약 120ms, 1초에 한 번이라 CPU 여유가 충분하다). 사람이 보이고 사라질 때 `Camera: person seen / gone`이 남는다.
+- 사람 확인이 안 되면(모델 없음, onnxruntime 고장 등) `Person check off`를 남기고 초음파만으로 계속 돈다.
+
 ## MQTT
 
 보내는 것 (`docs/mqtt.md`)
@@ -102,5 +131,7 @@ python door_node.py --fake --no-camera --broker localhost
 |---|---|---|
 | 서성임 거리 / 시작까지 머무는 시간 | 50cm 안 / 5초 | `loiter.py` 맨 위 |
 | 떠난 것으로 보는 시간 | 3초 | `loiter.py` |
+| 사람으로 보는 점수 | 0.4 | `person_check.py` 맨 위 |
+| 사람을 봤다고 치는 시간 | 최근 2초 | `door_node.py` 맨 위 `PERSON_HOLD_SEC` |
 | 문 열림 시간, 허락 대기, 잠금 시간 | 10초, 60초, 30초 | `door_node.py` 맨 위 |
 | 서보 잠김 / 열림 각도 | 0도 / 90도 | `door_uno/door_uno.ino` 맨 위 |
