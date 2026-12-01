@@ -16,9 +16,14 @@
 새 ID 를 준다. 그래서 새 사람이 나타나면 먼저 memory_sec 안에 사라진 사람 중 그 근처(near)에
 있던 사람을 찾고, 있으면 같은 사람으로 보고 그 사람이 있던 쪽을 이어받는다.
 (같은 쪽이면 세지 않고, 가려진 사이 반대쪽으로 넘어갔으면 한 번 센다)
+단, 자리만 보면 A 가 B 를 가린 사이 B 는 나가고 그 자리에 C 가 나타났을 때 C 를 B 로 본다.
+그래서 겉모습(옷 색 분포, tracker.appearance)도 비교해서 max_look 보다 다르면 다른 사람으로 본다.
+B 쪽은 사라지기 직전 몇 장의 평균을 쓰고, 새 사람이 아직 거의 다 가려져 겉모습을 잴 수 없으면
+잴 수 있을 때까지(최대 decide_sec) 판단을 미룬다. 미루는 동안은 세지 않고, 다른 사람으로
+판단되면 처음 나타났던 순간 기준으로 '가려진 채 선을 넘은 사람'인지 본다.
 """
 from living.detector import make_detector
-from living.tracker import CentroidTracker
+from living.tracker import CentroidTracker, look_diff
 
 OUTSIDE, INSIDE = "outside", "inside"
 
@@ -30,13 +35,16 @@ class LineCounter:
     """
 
     def __init__(self, width, x=0.5, in_dir="right", margin=0.03, emerge_zone=0.3, near=0.15,
-                 confirm_sec=0.6, memory_sec=5.0):
+                 confirm_sec=0.6, memory_sec=5.0, max_look=0.5, decide_sec=0.6):
         self.line_x = x * width
         self.emerge_zone = emerge_zone * width
         self.near = near * width
         self.confirm_sec = confirm_sec
         self.memory_sec = memory_sec
-        self.last = {}          # track id -> (마지막 x, x 속도, 마지막 본 시각)
+        self.max_look = max_look
+        self.decide_sec = decide_sec
+        self.last = {}          # track id -> (마지막 x, x 속도, 마지막 본 시각, 겉모습)
+        self.undecided = {}     # 판단을 미룬 id -> (후보 [(거리, 옛 id)], 나타난 시각, 그때 쪽, 가림 보정 방향, 그때 x)
         self.merged = set()     # 다른 ID 로 이어받아진 옛 ID(다시 나타나도 무시)
         self.pending = {}       # 가려졌다 나타난 사람 id -> (예상 방향 "in"|"out", 나타난 x, 나타난 시각)
         self.margin = margin * width
@@ -62,13 +70,15 @@ class LineCounter:
         visible = {tr.id: tr for tr in tracks}
         for tid in list(self.pending):
             self._check_pending(tid, visible.get(tid), t, events)
+        for tid in list(self.undecided):
+            self._check_undecided(tid, visible.get(tid), t)
         for tr in tracks:
             if tr.id not in self.last and tr.id not in self.side:
-                self._match_lost(tr, visible, t)     # 처음 보는 ID: 가려졌던 사람인지
+                self._match_lost(tr, visible, tracks, t)     # 처음 보는 ID: 가려졌던 사람인지
             if t is not None:
-                self.last[tr.id] = (tr.center[0], tr.velocity[0], t)
+                self.last[tr.id] = (tr.center[0], tr.velocity[0], t, tr.appearance())
         for tr in tracks:
-            if tr.id in self.pending:
+            if tr.id in self.pending or tr.id in self.undecided:
                 continue
             now = self._side_of(tr.center[0])
             if now is None:
@@ -85,26 +95,68 @@ class LineCounter:
             self._add("in" if now == INSIDE else "out", tr.id, events)
         return events
 
-    def _match_lost(self, tr, visible, t):
+    def _match_lost(self, tr, visible, tracks, t):
         """최근 사라진 사람 중 이 자리에 있던 사람을 찾아 그 쪽(side)을 이어받는다."""
         if t is None:
             return
-        best, best_d = None, self.near
-        for tid, (x, vx, seen) in self.last.items():
+        cands = []
+        for tid, (x, vx, seen, _) in self.last.items():
             if tid in visible or not 0 < t - seen <= self.memory_sec:
                 continue
             guess = x + vx * (t - seen)
             d = min(abs(tr.center[0] - x), abs(tr.center[0] - guess))
-            if d <= best_d:
-                best, best_d = tid, d
-        if best is None:
+            if d <= self.near:
+                cands.append((d, tid))
+        if not cands:
             return
+        cands.sort()
+        if self.max_look is not None and tr.appearance() is None and any(self.last[o][3] is not None for _, o in cands):
+            # 거의 다 가려져 겉모습을 못 잼: 잴 수 있을 때까지 미룬다
+            side = self._side_of(tr.center[0])
+            kind = self._emerged_kind(tr, side, tracks) if side is not None else None
+            self.undecided[tr.id] = (cands, t, side, kind, tr.center[0])
+            return
+        self._decide(tr.id, cands, tr.appearance())
+
+    def _check_undecided(self, tid, tr, t):
+        cands, t0, side, kind, x0 = self.undecided[tid]
+        look = tr.appearance() if tr is not None else None
+        if look is None and tr is not None and t is not None and t - t0 < self.decide_sec:
+            return                                # 아직 못 잼: 더 기다림
+        del self.undecided[tid]
+        if self._decide(tid, cands, look) or tr is None:
+            return
+        # 다른 사람: 처음 나타난 순간 기준으로 가려진 채 선을 넘은 사람인지
+        if side is not None:
+            self.side[tid] = side
+        if kind is not None:
+            self.pending[tid] = (kind, x0, t0)
+
+    def _decide(self, tid, cands, look):
+        """자리가 맞는 후보 중 겉모습이 가장 비슷한 사람을 이어받는다. 이어받았으면 True.
+        겉모습이 비슷한 후보가 없고 비교할 수 없는 후보만 있으면 자리만 본다(예전 방식)."""
+        same, unknown = [], None
+        for d, old in cands:
+            if old not in self.last or old in self.merged:
+                continue                          # 그사이 다른 사람이 이어받음
+            diff = None if self.max_look is None else look_diff(self.last[old][3], look)
+            if diff is None:
+                unknown = unknown or old          # 겉모습을 비교할 수 없는 후보는 뒤로
+            elif diff <= self.max_look:
+                same.append((diff, old))
+        best = min(same)[1] if same else unknown
+        if best is None:
+            return False                          # 겉모습이 다름: 새 사람
+        self._merge(tid, best)
+        return True
+
+    def _merge(self, tid, best):
         del self.last[best]                       # 한 사람은 한 번만 이어받음
         self.merged.add(best)
         if best in self.side:
-            self.side[tr.id] = self.side[best]
+            self.side[tid] = self.side[best]
         else:
-            self.side[tr.id] = None               # 쪽을 몰라도 '새로 나타난 사람'으로 보지 않음
+            self.side[tid] = None               # 쪽을 몰라도 '새로 나타난 사람'으로 보지 않음
 
     def _add(self, kind, tid, events):
         if kind == "in":
@@ -132,15 +184,21 @@ class LineCounter:
                 self.side[tid] = INSIDE if kind == "in" else OUTSIDE
 
     def _check_emerged(self, tr, side, tracks):
+        kind = self._emerged_kind(tr, side, tracks)
+        if kind is not None:
+            self.pending[tr.id] = (kind, tr.center[0], tr.first_seen)
+
+    def _emerged_kind(self, tr, side, tracks):
+        """가려진 채 선을 넘은 사람으로 보이면 그 방향("in"|"out"), 아니면 None."""
         if abs(tr.center[0] - self.line_x) > self.emerge_zone:
-            return
+            return None
         kind = "in" if side == INSIDE else "out"
         for o in tracks:
             if o is tr or abs(o.center[0] - tr.center[0]) > self.near:
                 continue
             if abs(o.velocity[0]) > 1e-6 and self._direction(o.velocity[0]) == kind:
-                self.pending[tr.id] = (kind, tr.center[0], tr.first_seen)
-                return
+                return kind
+        return None
 
     def result(self):
         return {"count": self.count_in, "out": self.count_out,
@@ -154,11 +212,12 @@ class PeopleCounter:
         self.detector = detector or make_detector(cfg["detector"])
         tc, lc = cfg.get("tracker", {}), cfg.get("line", {})
         self.tracker = CentroidTracker(max_dist=tc.get("max_dist", 0.25) * width,
-                                       max_age=tc.get("max_age", 1.0))
+                                       max_age=tc.get("max_age", 1.0), max_look=tc.get("max_look", 0.5))
         self.line = LineCounter(width, x=lc.get("x", 0.5), in_dir=lc.get("in_dir", "right"),
                                 margin=lc.get("margin", 0.03), emerge_zone=lc.get("emerge_zone", 0.3),
                                 near=lc.get("near", 0.15), confirm_sec=lc.get("confirm_sec", 0.6),
-                                memory_sec=lc.get("memory_sec", 5.0))
+                                memory_sec=lc.get("memory_sec", 5.0), max_look=lc.get("max_look", 0.5),
+                                decide_sec=lc.get("decide_sec", 0.6))
         self.entered = {}
 
     def process(self, frame, t):
