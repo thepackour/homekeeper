@@ -133,16 +133,18 @@ class LineCounter:
             self.pending[tid] = (kind, x0, t0)
 
     def _decide(self, tid, cands, look):
-        """자리가 맞는 후보 중 겉모습도 비슷한 가장 가까운 사람을 이어받는다. 이어받았으면 True.
-        겉모습을 잴 수 없으면 자리만 본다(예전 방식)."""
-        best = None
+        """자리가 맞는 후보 중 겉모습이 가장 비슷한 사람을 이어받는다. 이어받았으면 True.
+        겉모습이 비슷한 후보가 없고 비교할 수 없는 후보만 있으면 자리만 본다(예전 방식)."""
+        same, unknown = [], None
         for d, old in cands:
             if old not in self.last or old in self.merged:
                 continue                          # 그사이 다른 사람이 이어받음
             diff = None if self.max_look is None else look_diff(self.last[old][3], look)
-            if diff is None or diff <= self.max_look:
-                best = old
-                break
+            if diff is None:
+                unknown = unknown or old          # 겉모습을 비교할 수 없는 후보는 뒤로
+            elif diff <= self.max_look:
+                same.append((diff, old))
+        best = min(same)[1] if same else unknown
         if best is None:
             return False                          # 겉모습이 다름: 새 사람
         self._merge(tid, best)
