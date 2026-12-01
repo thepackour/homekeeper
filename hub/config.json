@@ -7,5 +7,9 @@
   "away_open_sec": 30,
   "loiter_keep_sec": 600,
   "motion_after_auth_sec": 60,
-  "watch_nodes": ["door", "living"]
+  "watch_nodes": ["door", "living"],
+  "failback_check_sec": 5,
+  "failback_stable_sec": 10,
+  "failback_listen_sec": 2.5,
+  "failback_retry_sec": 30
 }

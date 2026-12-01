@@ -29,11 +29,12 @@
 | `home/cmd/approve` | 기록만 (문은 현관이 직접 엶) |
 | `home/status/door`, `living` | 끊기면 의심 단계 1, 폰 알림 |
 
-보내는 것: `home/state/mode`, `occupancy`, `suspicion`, `risk`, `judge` (retain), `home/alert`, `home/cmd/living/camera`.
+보내는 것: `home/state/mode`, `occupancy`, `suspicion`, `risk`, `judge` (retain), `home/alert`, `home/cmd/living/camera`, `home/cmd/broker`.
 
 - 외출 준비 30초 동안은 `home/state/mode` 가 `{"mode":"away","until":<끝나는 시각>}` (until 이 지나면 외출 시작)
 - `home/state/suspicion` 에 원인 `reason` 이 같이 감 (예: `"tailgate"`, `"loiter"`)
 - 허브를 껐다 켜면 브로커에 남은 retain 상태로 복구
+- 브로커 복귀: 허브가 주 브로커에서 10초 이상 안정되면 예비 브로커(door)를 확인해서, 거기 남은 노드가 있으면 `home/cmd/broker {"use":0}` 로 불러온다. 한 번 부른 뒤 30초는 다시 부르지 않는다 (`config.json` 의 `failback_*`)
 
 ## 설치 (허브 Pi, 레포 맨 위에서)
 

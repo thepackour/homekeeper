@@ -4,7 +4,8 @@
 - 꼬리물기: 문이 열리면 거실 카메라를 켜고, 인증 횟수와 거실 진입 인원을 비교
 - 의심 단계 0~3, 모드(외출 준비 30초 포함), 집 안 인원을 home/state/ 에 retain 발행
 - 노드 끊김 감지, 경보 해제, 출입 허락 기록
-- 아두이노 C(경보 LED, 부저, 도트매트릭스)에 단계 전송, 폰 알림(ntfy)
+- 브로커 복귀: 허브가 주 브로커에서 안정되면 예비 브로커에 남은 노드들을 불러온다
+- 아두이노 C(경보 LED, 부저)에 단계 전송, 폰 알림(ntfy)
 - 기록: hub/homekeeper.db (SQLite, git에 안 올림)
 
 실행 (레포 맨 위에서): python3 hub/hub.py
@@ -12,6 +13,7 @@
 """
 import json
 import logging
+import socket
 import sqlite3
 import sys
 import threading
@@ -21,7 +23,9 @@ from pathlib import Path
 
 HUB_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(HUB_DIR.parent))          # 레포 맨 위 (common 모듈)
-from common.mqtt_node import Node, load_config  # noqa: E402
+import paho.mqtt.client as mqtt  # noqa: E402
+
+from common.mqtt_node import BROKER_CMD_TOPIC, Node, load_config, load_password  # noqa: E402
 
 CFG = json.load(open(HUB_DIR / "config.json", encoding="utf-8"))
 try:  # ntfy 토픽 (git에 안 올림). 없으면 폰 알림은 로그로만
@@ -351,6 +355,96 @@ def restore(p, topic):
         S["suspicion"], S["reason"] = p.get("level", 0), p.get("reason", "")
 
 
+# ------------------------------------------------------------------ 브로커 복귀
+def primary_port_open():
+    """허브도 예비로 넘어가 있을 때: 주 브로커(자기 Pi)가 다시 접속을 받는지"""
+    b = node.brokers[0]
+    try:
+        socket.create_connection((b["host"], b["port"]), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
+def call_from_backup():
+    """예비 브로커에 잠깐 붙어서, 거기서 살아 있음 신호를 보내는 노드가 있으면 복귀 명령을 보낸다.
+
+    허브 본 연결은 주 브로커에 그대로 두고, 확인용 연결을 따로 하나 연다.
+    브로커에 남은 옛 신호(retain)는 세지 않는다. 돌려준 값: 불러온 노드 이름들
+    """
+    b = node.brokers[1]
+    seen = set()
+    c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="homekeeper-hub-failback", clean_session=True)
+    password = load_password("hub")
+    if password is not None:
+        c.username_pw_set("hub", password)
+
+    def on_connect(client, userdata, flags, reason_code, properties):
+        if not reason_code.is_failure:
+            client.subscribe("home/status/+", qos=0)
+
+    def on_message(client, userdata, m):
+        if m.retain:
+            return
+        nd = m.topic.rsplit("/", 1)[-1]
+        try:
+            alive = json.loads(m.payload.decode("utf-8")).get("alive")
+        except Exception:
+            return
+        if nd != "hub" and alive == 1:
+            seen.add(nd)
+
+    c.on_connect, c.on_message = on_connect, on_message
+    try:
+        c.connect(b["host"], b["port"], keepalive=10)
+    except Exception:
+        return seen            # 예비 브로커가 꺼져 있거나 이름을 못 찾음: 불러올 노드도 없다
+    c.loop_start()
+    try:
+        time.sleep(CFG["failback_listen_sec"])
+        if seen:
+            body = json.dumps({"use": 0, "t": round(now(), 3)})
+            c.publish(BROKER_CMD_TOPIC, body, qos=1).wait_for_publish(2)
+    finally:
+        c.disconnect()
+        c.loop_stop()
+    return seen
+
+
+def failback_loop():
+    """주 브로커가 failback_stable_sec 동안 안정적으로 살아 있을 때만 노드들을 불러온다.
+
+    껐다 켰다를 반복해도 노드가 따라 흔들리지 않게, 한 번 부른 뒤에는 failback_retry_sec 동안 쉰다.
+    """
+    stable_since = None
+    last_call = -1e9
+    while True:
+        time.sleep(CFG["failback_check_sec"])
+        try:
+            on_primary = node.broker_index == 0
+            ok = node.connected if on_primary else primary_port_open()
+            t = time.monotonic()
+            if not ok:
+                stable_since = None
+                continue
+            if stable_since is None:
+                stable_since = t
+            if t - stable_since < CFG["failback_stable_sec"] or t - last_call < CFG["failback_retry_sec"]:
+                continue
+            if on_primary:
+                called = call_from_backup()
+            else:
+                # 허브도 예비에 있음: 여기서 명령을 보내면 허브를 포함해 모두 같이 돌아간다
+                node.publish(BROKER_CMD_TOPIC, {"use": 0})
+                called = {"hub"}
+            if called:
+                last_call = t
+                log.info("브로커 복귀 명령 보냄 → %s", ", ".join(sorted(called)))
+                record("failback", {"nodes": sorted(called)})
+        except Exception:
+            log.exception("브로커 복귀 확인 중 오류")
+
+
 HANDLERS = {
     "home/door/auth": on_door_auth,
     "home/door/open": on_door_open,
@@ -401,6 +495,8 @@ def main():
         S["judge"] = "hub"
         board.send(f"S{S['suspicion']}")
         pub_state()
+    if len(node.brokers) > 1:
+        threading.Thread(target=failback_loop, daemon=True).start()
     try:
         while True:
             with lock:
