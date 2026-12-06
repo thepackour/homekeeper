@@ -25,7 +25,7 @@
 | LWT | `{"alive":0}` |
 | 토픽 | `home/status/door`, `living`, `hub`, `wallpad` |
 | 이어받기 | hub 3초 끊기면 door가 이어받음 |
-| 복귀 | hub가 10초 이상 안정되면 `home/cmd/broker` 로 노드들을 주 브로커로 불러옴 |
+| 복귀 | hub가 10초 이상 안정되면 `home/cmd/broker` 로 노드들을 주 브로커로 불러옴. 그 전에 예비의 `home/state/judge` 가 `door` 면 예비의 상태(mode, occupancy, suspicion)를 이어받고 예비에 `judge` 를 `hub` 로 남김 |
 
 ### ① 현관 → 허브
 | 토픽 | 내용 | 페이로드 예시 | 비고 |

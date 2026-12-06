@@ -6,6 +6,7 @@
 - 의심 단계 0~3, 모드(외출 준비 30초 포함), 집 안 인원을 home/state/ 에 retain 발행
 - 노드 끊김 감지, 경보 해제, 출입 허락 기록
 - 브로커 복귀: 허브가 주 브로커에서 안정되면 예비 브로커에 남은 노드들을 불러온다
+  그 전에 현관이 판단하던 상태(예비의 judge=door)가 있으면 이어받는다
 - 아두이노 C(경보 LED, 부저)에 단계 전송, 폰 알림(ntfy)
 - 기록: hub/homekeeper.db (SQLite, git에 안 올림)
 
@@ -397,14 +398,52 @@ def primary_port_open():
         return False
 
 
+def _int(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def take_over_state(st):
+    """현관이 판단하던 동안의 상태(예비 브로커의 home/state/* retain)를 이어받아 주 브로커에 다시 낸다."""
+    with lock:
+        was = S["suspicion"]
+        m = st.get("mode") or {}
+        if m.get("mode") in ("home", "away", "sleep"):
+            S["mode"], S["until"] = m["mode"], m.get("until") or 0
+        n = _int((st.get("occupancy") or {}).get("n"))
+        if n is not None:
+            S["occupancy"] = max(0, n)
+        sus = st.get("suspicion") or {}
+        level = _int(sus.get("level"))
+        if level is not None and 0 <= level <= 3:
+            S["suspicion"], S["reason"] = level, sus.get("reason") or ""
+        risk = st.get("risk") or {}
+        if "loiter_until" in risk:
+            S["loiter_until"] = risk.get("loiter_until") or 0
+        S["judge"] = "hub"
+        log.info("현관이 판단하던 상태 이어받음: 모드 %s, 집 안 %d명, 의심 %d (%s)",
+                 S["mode"], S["occupancy"], S["suspicion"], S["reason"])
+        board.send(f"S{S['suspicion']}")
+        pub_state()
+        record("handover", {"mode": S["mode"], "occupancy": S["occupancy"],
+                            "suspicion": S["suspicion"], "reason": S["reason"]})
+        if S["suspicion"] >= 3 and was < 3:   # 현관은 폰 알림을 못 보내므로 여기서 한 번 알린다
+            notify("허브 복구: 경보 상태", f"허브가 꺼져 있는 동안 경보가 났습니다 ({S['reason'] or '원인 모름'})",
+                   priority=5, tags=["rotating_light"])
+
+
 def call_from_backup():
-    """예비 브로커에 잠깐 붙어서, 거기서 살아 있음 신호를 보내는 노드가 있으면 복귀 명령을 보낸다.
+    """예비 브로커에 잠깐 붙어서 두 가지를 한다. 돌려준 값: 불러온 노드 이름들
+
+    1. 예비의 home/state/judge 가 door 면 현관이 판단하던 값이 더 새것이다. 그 상태를 이어받고,
+       다음에 옛 값을 또 가져오지 않게 예비에도 judge=hub 를 남긴다.
+    2. 거기서 살아 있음 신호를 보내는 노드가 있으면 복귀 명령을 보낸다 (1번 뒤에. 돌아온 노드가 바로 맞는 값을 받게).
 
     허브 본 연결은 주 브로커에 그대로 두고, 확인용 연결을 따로 하나 연다.
-    브로커에 남은 옛 신호(retain)는 세지 않는다. 돌려준 값: 불러온 노드 이름들
+    살아 있음은 브로커에 남은 옛 신호(retain)를 세지 않는다.
     """
     b = node.brokers[1]
     seen = set()
+    state = {}
     c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="homekeeper-hub-failback", clean_session=True)
     password = load_password("hub")
     if password is not None:
@@ -413,17 +452,20 @@ def call_from_backup():
     def on_connect(client, userdata, flags, reason_code, properties):
         if not reason_code.is_failure:
             client.subscribe("home/status/+", qos=0)
+            client.subscribe("home/state/+", qos=1)
 
     def on_message(client, userdata, m):
-        if m.retain:
-            return
-        nd = m.topic.rsplit("/", 1)[-1]
+        key = m.topic.rsplit("/", 1)[-1]
         try:
-            alive = json.loads(m.payload.decode("utf-8")).get("alive")
+            body = json.loads(m.payload.decode("utf-8"))
         except Exception:
             return
-        if nd != "hub" and alive == 1:
-            seen.add(nd)
+        if not isinstance(body, dict):
+            return
+        if m.topic.startswith("home/state/"):
+            state[key] = body          # 남은 값(retain)이든 방금 온 값이든 마지막 것
+        elif not m.retain and key != "hub" and body.get("alive") == 1:
+            seen.add(key)
 
     c.on_connect, c.on_message = on_connect, on_message
     try:
@@ -433,6 +475,10 @@ def call_from_backup():
     c.loop_start()
     try:
         time.sleep(CFG["failback_listen_sec"])
+        if (state.get("judge") or {}).get("node") == "door":
+            take_over_state(dict(state))
+            mark = json.dumps({"node": "hub", "t": round(now(), 3)})
+            c.publish("home/state/judge", mark, qos=1, retain=True).wait_for_publish(2)
         if seen:
             body = json.dumps({"use": 0, "t": round(now(), 3)})
             c.publish(BROKER_CMD_TOPIC, body, qos=1).wait_for_publish(2)
@@ -529,8 +575,17 @@ def main():
         pub_state()
     if len(node.brokers) > 1:
         threading.Thread(target=failback_loop, daemon=True).start()
+    link = (node.broker_index, node.connected)
     try:
         while True:
+            now_link = (node.broker_index, node.connected)
+            if now_link != link:
+                link = now_link
+                if now_link[1]:
+                    # 브로커를 옮겼거나 다시 붙었다: 그 브로커에 남은 옛 상태를 지금 값으로 덮는다
+                    log.info("%s 에 상태 다시 발행", node.broker["host"])
+                    with lock:
+                        pub_state()
             with lock:
                 check_window()
                 check_away_open()
