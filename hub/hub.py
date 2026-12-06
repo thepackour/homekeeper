@@ -2,6 +2,7 @@
 """홈키파 ③ 홈 허브 판단 프로그램.
 
 - 꼬리물기: 문이 열리면 거실 카메라를 켜고, 인증 횟수와 거실 진입 인원을 비교
+- 외출 중 침입: 외출 모드에서 거실 카메라(home/living/intruder)나 PIR 이 사람을 잡으면 경보
 - 의심 단계 0~3, 모드(외출 준비 30초 포함), 집 안 인원을 home/state/ 에 retain 발행
 - 노드 끊김 감지, 경보 해제, 출입 허락 기록
 - 브로커 복귀: 허브가 주 브로커에서 안정되면 예비 브로커에 남은 노드들을 불러온다
@@ -165,15 +166,16 @@ def clear_suspicion(reason=None):
         pub_state()
 
 
-ALERT_TITLE = {"tailgate": "침입 의심 (꼬리물기)", "intrusion": "외출 중 침입"}
+ALERT_TITLE = {"tailgate": "침입 의심 (꼬리물기)", "intruder": "외출 중 침입"}
 
 
-def raise_alert(kind, message):
+def raise_alert(kind, message, shoot=True):
     S["suspicion"], S["reason"] = 3, kind
     log.warning("경보 3: %s (%s)", kind, message)
     board.send("S3")
     node.publish("home/alert", {"level": 3, "type": kind})
-    node.publish("home/cmd/living/camera", {"on": 1, "sec": 10})   # 경보 촬영
+    if shoot:
+        node.publish("home/cmd/living/camera", {"on": 1, "sec": 10})   # 경보 촬영
     pub_state()
     notify(ALERT_TITLE.get(kind, "경보"), message, priority=5, tags=["rotating_light"])
     record("alert", {"level": 3, "type": kind, "msg": message})
@@ -290,12 +292,41 @@ def on_door_duress(p):
     notify("비상 번호 입력", "현관에서 비상 번호가 입력됐습니다", priority=5, tags=["sos"])
 
 
+def away_armed():
+    """외출 모드이고 외출 준비(30초)도 끝났는지"""
+    return S["mode"] == "away" and now() >= S["until"]
+
+
+def raise_intruder(message):
+    """외출 중 침입 경보. 외출 중에는 거실 카메라가 이미 켜져 있어 촬영 명령은 보내지 않는다.
+
+    이미 경보(3) 중이면 다시 울리지 않는다 (거실이 사람이 보이는 동안 10초마다 다시 보냄).
+    """
+    if S["suspicion"] >= 3:
+        log.info("이미 경보 중이라 다시 울리지 않음 (%s)", message)
+        return
+    raise_alert("intruder", message, shoot=False)
+
+
 def on_living_motion(p):
     if p.get("state") != 1:
         return
     record("motion", p)
-    if S["mode"] == "away" and now() >= S["until"] and now() - last_auth_t > CFG["motion_after_auth_sec"]:
-        raise_alert("intrusion", "외출 중 인증 기록 없이 거실 움직임")
+    if away_armed() and now() - last_auth_t > CFG["motion_after_auth_sec"]:
+        raise_intruder("외출 중 인증 기록 없이 거실 움직임")
+
+
+def on_living_intruder(p):
+    """거실 카메라가 외출 중에 사람을 봄. 외출 모드(준비 끝난 뒤)일 때만 경보"""
+    try:
+        n = int(p.get("count", 1))
+    except (TypeError, ValueError):
+        n = 1
+    record("intruder", {"count": n})
+    if not away_armed():
+        log.info("외출 중이 아니라 무시 (모드 %s)", S["mode"])
+        return
+    raise_intruder(f"외출 중 거실에서 사람 {n}명 감지")
 
 
 def on_cmd_mode(p):
@@ -454,6 +485,7 @@ HANDLERS = {
     "home/door/duress": on_door_duress,
     "home/living/count": on_living_count,
     "home/living/motion": on_living_motion,
+    "home/living/intruder": on_living_intruder,
     "home/cmd/mode": on_cmd_mode,
     "home/cmd/dismiss": on_cmd_dismiss,
     "home/cmd/approve": on_cmd_approve,

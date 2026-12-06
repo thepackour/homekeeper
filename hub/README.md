@@ -23,7 +23,8 @@
 | 판단 창 안에 거실 결과 없음 | 인증 수만 반영, 의심 단계 1 |
 | `home/door/loiter` | start → 1, over30 → 2, end → 0 |
 | `home/door/open` (외출 중, 인증 없이) | 30초 안에 인증 없으면 의심 단계 2 |
-| `home/living/motion` (외출 중) | 인증 기록 없으면 경보 3 (`intrusion`) |
+| `home/living/intruder` (외출 중) | 거실 카메라가 사람을 봄 → 경보 3 (`intruder`). 외출 준비 30초가 끝난 뒤에만 |
+| `home/living/motion` (외출 중) | PIR 움직임. 인증 기록 없으면 경보 3 (`intruder`) |
 | `home/cmd/mode` | away 면 30초 외출 준비 후 외출 |
 | `home/cmd/dismiss` | 의심 단계 0 |
 | `home/cmd/approve` | 기록만 (문은 현관이 직접 엶) |
@@ -33,6 +34,8 @@
 
 - 외출 준비 30초 동안은 `home/state/mode` 가 `{"mode":"away","until":<끝나는 시각>}` (until 이 지나면 외출 시작)
 - `home/state/suspicion` 에 원인 `reason` 이 같이 감 (예: `"tailgate"`, `"loiter"`)
+- 외출 중 침입 경보는 이미 경보(3) 중이면 다시 울리지 않는다 (거실이 10초마다 다시 보내도 알림은 한 번). 해제한 뒤에도 사람이 계속 보이면 다시 울린다
+- 외출 중 침입 경보 때는 거실에 촬영 명령(`home/cmd/living/camera`)을 보내지 않는다 (외출 중에는 카메라가 이미 켜져 있음)
 - 허브를 껐다 켜면 브로커에 남은 retain 상태로 복구
 - 브로커 복귀: 허브가 주 브로커에서 10초 이상 안정되면 예비 브로커(door)를 확인해서, 거기 남은 노드가 있으면 `home/cmd/broker {"use":0}` 로 불러온다. 한 번 부른 뒤 30초는 다시 부르지 않는다 (`config.json` 의 `failback_*`)
 

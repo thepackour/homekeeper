@@ -8,7 +8,8 @@
 #   loiter    문 앞 서성임 → 30초 초과 → 떠남
 #   exit      나가기 버튼
 #   away      외출 모드 (30초 준비 후 외출)
-#   intrude   외출 중 거실 움직임
+#   intrude   외출 중 거실 움직임 (PIR)
+#   intruder  외출 중 거실 카메라에 사람 (away 하고 30초 뒤에)
 #   dismiss   경보 해제
 #   lost      거실 노드 끊김 → 복귀
 H=${BROKER:-hub.local}
@@ -42,9 +43,10 @@ case "$1" in
   away)     phone home/cmd/mode "{\"mode\":\"away\",\"t\":$(T)}" ;;
   home)     phone home/cmd/mode "{\"mode\":\"home\",\"t\":$(T)}" ;;
   intrude)  living home/living/motion "{\"state\":1,\"t\":$(T)}" ;;
+  intruder) living home/living/intruder "{\"count\":1,\"t\":$(T)}" ;;
   dismiss)  phone home/cmd/dismiss "{\"t\":$(T)}" ;;
   lost)
     living home/status/living '{"alive":0}'; sleep 2
     living home/status/living '{"alive":1}' ;;
-  *) sed -n '2,15p' "$0" ;;
+  *) sed -n '2,14p' "$0" ;;
 esac
