@@ -7,6 +7,8 @@
 대기 화면은 1초마다 다시 쓴다: 첫 줄 사람·서성임 상태(PERSON 3s / STAYING 12s), 둘째 줄 초음파 거리.
 규약은 docs/mqtt.md, 위험 점수 기준은 제안서 7.3을 따른다.
 문 열림은 서보(SG90)가 걸쇠를 돌리고, LCD 글자와 부저로도 알린다. 10초 뒤 다시 잠근다.
+허브 살아 있음 신호가 3초 끊기면 판단을 이어받는다(규약): 기억해 둔 인원·모드·의심 단계를 지금 브로커에
+다시 남기고, 허브가 돌아올 때까지 문으로 드나드는 인원을 센다.
 
 Pi:     python3 door_node.py
 노트북: python door_node.py --fake --no-camera --broker localhost
@@ -41,6 +43,8 @@ LOCKOUT_SEC = 30           # 비밀번호 3번 틀리면 이만큼 카드를 받
 LOITER_MEMORY_SEC = 600    # 제안서: 10분 안에 서성임이 있었으면 +2
 PERSON_HOLD_SEC = 2        # 카메라가 이 시간 안에 사람을 봤으면 "사람 있음" (1초에 한 번 보고, 한 번 놓쳐도 이어지게)
 IDLE_REFRESH_SEC = 1       # 대기 화면(사람·서성임 상태, 거리)을 다시 쓰는 간격
+HUB_LOST_SEC = 3           # 허브 살아 있음 신호가 이만큼 없으면 판단을 이어받는다 (규약)
+STALE_STATE_SEC = 3        # 예비 브로커로 옮긴 직후 이만큼은 그 브로커에 남아 있던 옛 상태값을 믿지 않는다
 
 # 위험 점수 (제안서 7.3)
 SCORE_NIGHT = 2            # 새벽 0~6시
@@ -62,6 +66,11 @@ ERROR_BEEP = ((440, 300),)
 FACE_FAIL_BEEP = ((880, 150), (0, 120), (880, 150), (0, 120), (880, 150))  # 0 Hz = 쉬는 틈 (삐 삐 삐)
 OPEN_MELODY = ((1047, 100), (1319, 100), (1568, 160))
 ALARM = ((880, 400), (660, 400), (880, 400), (660, 400))
+
+
+def without_t(msg):
+    """받은 메시지에서 보낸 시각 "t"를 뺀다. 다시 보낼 때 새 시각이 붙게."""
+    return {key: value for key, value in msg.items() if key != "t"}
 
 
 class Door:
@@ -98,6 +107,18 @@ class Door:
         self.approve_ok = None
         self.approve_at = 0.0
         self.approve_done = 0.0   # 메인 루프가 마지막으로 처리한 허락의 시각
+
+        # 허브 판단 이어받기. 이어받을 때 다시 남기려고 허브가 보낸 상태를 받은 그대로 기억해 둔다
+        self.mode_msg = {"mode": "home"}
+        self.suspicion_msg = {"level": 0}
+        self.occupancy = 0
+        self.have_state = False      # 상태를 한 번이라도 받았나 (처음 켜졌을 때는 예비 브로커 값이라도 쓴다)
+        self.stale_until = 0.0       # 이 시각 전에 받은 상태값은 예비 브로커에 남아 있던 옛 값으로 보고 버린다
+        self.hub_seen = monotonic()  # 허브 살아 있음 신호를 마지막으로 받은 시각
+        self.judging = False         # 지금 현관이 판단을 맡고 있나
+        self.judge_since = 0.0       # 이어받은 시각 (time.time())
+        self.hub_back = False        # 이어받은 뒤에 허브 신호가 다시 왔나
+        node.on_broker_change = self.broker_changed
         self.subscribe()
 
     # ---------- MQTT ----------
@@ -107,16 +128,35 @@ class Door:
 
         @node.on("home/state/mode")
         def on_mode(msg, topic):
-            self.mode = msg.get("mode", self.mode)
+            if self.trust_state(topic, msg):
+                self.mode = msg.get("mode", self.mode)
+                self.mode_msg = without_t(msg)
 
         @node.on("home/state/suspicion")
         def on_suspicion(msg, topic):
-            self.suspicion = int(msg.get("level") or 0)
+            if self.trust_state(topic, msg):
+                self.suspicion = int(msg.get("level") or 0)
+                self.suspicion_msg = without_t(msg)
+
+        @node.on("home/state/occupancy")
+        def on_occupancy(msg, topic):
+            if self.trust_state(topic, msg):
+                self.occupancy = max(0, int(msg.get("n") or 0))
 
         @node.on("home/state/risk")
         def on_risk(msg, topic):
-            value = msg.get("loiter_until")
-            self.loiter_until = float(value) if isinstance(value, (int, float)) else 0.0
+            if self.trust_state(topic, msg):
+                value = msg.get("loiter_until")
+                self.loiter_until = float(value) if isinstance(value, (int, float)) else 0.0
+
+        @node.on("home/status/hub")
+        def on_hub_status(msg, topic):
+            if msg.get("alive") != 1:
+                return  # alive:0(허브 LWT) 뒤로는 신호가 끊기므로 3초 뒤 이어받는다
+            self.hub_seen = monotonic()
+            # 이어받은 뒤에 허브가 새로 보낸 신호만 '돌아옴'으로 본다 (브로커에 남은 옛 신호는 아님)
+            if self.judging and float(msg.get("t") or time.time()) > self.judge_since:
+                self.hub_back = True
 
         @node.on("home/cmd/approve")
         def on_approve(msg, topic):
@@ -129,6 +169,57 @@ class Door:
             log.info("-> %s (photo %d KB)", topic, len(payload["img"]) // 1024)
         else:
             log.info("-> %s %s", topic, payload or "")
+
+    # ---------- 허브 판단 이어받기 ----------
+
+    def trust_state(self, topic, msg):
+        """받은 home/state 값을 기억해도 되나.
+
+        예비 브로커로 옮기면 그 브로커에 남아 있던(retain) 옛 상태가 바로 들어온다. 이걸 받으면 허브가 마지막으로
+        보낸 값을 잃으므로, 옮긴 직후 STALE_STATE_SEC 동안은 버린다. 다만 막 켜져서 아는 값이 없으면 받아 둔다.
+        """
+        if monotonic() < self.stale_until and self.have_state:
+            log.info("Ignore old %s on backup broker: %s", topic, without_t(msg))
+            return False
+        self.have_state = True
+        return True
+
+    def broker_changed(self, index, broker):
+        """브로커가 바뀌면 이어받기를 멈추고, 새 브로커에서 허브 신호를 3초 다시 기다린다. (MQTT 스레드)"""
+        self.stale_until = monotonic() + STALE_STATE_SEC if index > 0 else 0.0
+        self.hub_seen = monotonic()
+        if self.judging:
+            self.judging = False
+            log.info("Broker changed to %s: stop judging, wait for the hub again", broker["host"])
+
+    def check_hub(self, now):
+        """허브 신호가 HUB_LOST_SEC 끊기면 이어받고, 허브가 다시 신호를 보내면 멈춘다."""
+        if not self.node.connected:
+            self.hub_seen = now  # 브로커에 다시 붙은 뒤부터 3초를 센다
+            return
+        if self.judging:
+            if self.hub_back:
+                self.judging = False
+                log.info("Hub is back: hub judges again (people %d)", self.occupancy)
+        elif now - self.hub_seen >= HUB_LOST_SEC:
+            self.take_over()
+
+    def take_over(self):
+        """기억해 둔 값을 지금 브로커에 retain으로 다시 남긴다. 예비 브로커에 남아 있던 옛 값이 이걸로 덮인다."""
+        self.judging, self.hub_back, self.judge_since = True, False, time.time()
+        log.warning("No signal from the hub for %ds: door judges now (people %d, mode %s, level %s)",
+                    HUB_LOST_SEC, self.occupancy, self.mode_msg.get("mode"), self.suspicion_msg.get("level"))
+        self.publish("home/state/judge", {"node": "door"})
+        self.publish("home/state/occupancy", {"n": self.occupancy})
+        self.publish("home/state/mode", self.mode_msg)
+        self.publish("home/state/suspicion", self.suspicion_msg)
+
+    def count_people(self, change):
+        """이어받는 동안만: 들어오면 +1(인증, 원격 허락), 나가기 버튼이면 -1. 평소에는 허브가 센다."""
+        if not self.judging:
+            return
+        self.occupancy = max(0, self.occupancy + change)
+        self.publish("home/state/occupancy", {"n": self.occupancy})
 
     # ---------- LCD, 부저 ----------
 
@@ -215,6 +306,7 @@ class Door:
         """나가기 버튼은 언제나 문을 연다 (제안서). 진행 중이던 인증은 취소된다."""
         log.info("Exit button")
         self.publish("home/door/exit")
+        self.count_people(-1)
         self.open_door(now, "exit", "GOODBYE")
 
     def card(self, uid, now):
@@ -291,6 +383,7 @@ class Door:
     # ---------- 인증 단계 ----------
 
     def tick(self, now):
+        self.check_hub(now)
         if self.approve_at > self.approve_done:  # MQTT로 허락이 새로 왔다
             self.approve_done = self.approve_at
             self.remote_approve(now)
@@ -426,6 +519,7 @@ class Door:
         self.sound(OPEN_MELODY)
         if by != "exit":  # 나가기 버튼은 home/door/exit 로 이미 알렸다
             self.publish("home/door/open", {"state": "open", "by": by})
+            self.count_people(+1)
 
 
 def main():

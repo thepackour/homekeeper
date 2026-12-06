@@ -123,7 +123,17 @@ python door_node.py --fake --no-camera --broker localhost
 
 `method`는 `card`, `card+pw`, `card+pw+approve`, `card+approve` 중 하나, `face`는 `match`, `mismatch`, `none` 중 하나.
 
-받는 것: `home/state/mode`, `home/state/suspicion`, `home/state/risk`(`loiter_until`), `home/cmd/approve`
+받는 것: `home/state/mode`, `home/state/suspicion`, `home/state/occupancy`, `home/state/risk`(`loiter_until`), `home/status/hub`, `home/cmd/approve`
+
+### 허브 판단 이어받기 (규약: hub 3초 끊기면 door가 이어받음)
+
+- `home/status/hub`의 살아 있음 신호가 3초 동안 없으면 이어받는다. 지금 붙어 있는 브로커에 retain으로
+  `home/state/judge {"node":"door"}`, 기억해 둔 `occupancy`, `mode`, `suspicion`을 다시 남긴다
+  (예비 브로커에 남아 있던 옛 값을 덮는다). 기록에 `door judges now`가 남는다.
+- 이어받는 동안 인원: 인증이나 원격 허락으로 문이 열리면 +1, 나가기 버튼이면 -1 하고 `occupancy`를 다시 보낸다.
+- 허브가 새로 보낸 `alive:1`이 오면 멈춘다(`Hub is back`). `judge`를 hub로 되돌리는 건 허브가 한다.
+- 예비 브로커로 옮긴 직후 3초 동안 들어오는 상태값은 그 브로커에 남아 있던 옛 값이라 기억하지 않는다.
+- 이어받는 동안 하지 않는 것: 꼬리물기·침입 판단, 경보, 폰 알림, 월패드의 모드 변경·경보 해제 처리.
 
 ## 바꿀 수 있는 값
 
