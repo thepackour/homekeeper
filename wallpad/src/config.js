@@ -64,12 +64,18 @@ export const LEVELS = [
   { cls: 'ok', title: '정상', note: '이상 없음' },
   { cls: 'watch', title: '주의', note: '문 앞에 누가 서성이고 있어요. 현관 칸에서 방문자 사진을 확인하세요.' },
   { cls: 'warn', title: '경고', note: '문 앞에 30초 넘게 머물고 있거나, 외출 중 문이 열린 뒤 30초 안에 인증이 없었어요.' },
-  { cls: 'alarm', title: '경보', note: '꼬리물기가 감지됐어요. 집 전체에 경보가 울리고 있어요.' },
+  { cls: 'alarm', title: '경보', note: '집 전체에 경보가 울리고 있어요.' }, // 원인별 설명은 ALARM_NOTES
 ]
 export const DISMISS_FROM = 2 // 이 단계부터 '경보 해제' 버튼을 보여 준다
 
 // 허브가 보내는 값을 한국어로. 모르는 값은 받은 글자 그대로 보여 준다.
-export const ALERT_TYPES = { tailgate: '꼬리물기' }
+export const ALERT_TYPES = { tailgate: '꼬리물기', intrusion: '외출 중 침입', intruder: '외출 중 침입' }
+// 경보(3단계) 띠 설명. 허브가 home/state/suspicion 의 reason 에 경보 종류를 넣어 준다
+export const ALARM_NOTES = {
+  tailgate: '꼬리물기가 감지됐어요. 집 전체에 경보가 울리고 있어요.',
+  intrusion: '외출 중에 집 안에서 사람이 감지됐어요. 집 전체에 경보가 울리고 있어요.',
+  intruder: '외출 중에 집 안에서 사람이 감지됐어요. 집 전체에 경보가 울리고 있어요.',
+}
 export const DOOR_BY = { auth: '인증', approve: '원격 허락' }
 export const LOITER = {
   start: '문 앞에 사람 있음',
