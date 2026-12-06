@@ -43,6 +43,7 @@
 | `home/living/count` | 10초 인원 | `{"count":2}` |
 | `home/living/motion` | PIR | `{"state":1}` |
 | `home/living/radar` | 방 레이더 | `{"targets":1}` |
+| `home/living/intruder` | 외출 중 사람 감지 | `{"count":1}` |
 | `home/living/snapshot` | 경보 시 사진 | |
 
 ### ③ 허브 → 전체(retain)

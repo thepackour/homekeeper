@@ -12,6 +12,8 @@
   - home/alert 꼬리물기 → 마지막으로 센 사람들의 베스트샷을 home/living/snapshot 으로 보내고 부저.
   - 아두이노 PIR 이 바뀌면 home/living/motion.
   - 카메라가 켜진 동안 촬영 표시등, 어두우면 보조 조명.
+  - home/state/mode 가 away 면 away_grace_sec 뒤부터 카메라를 계속 켜 두고, 사람이 보이면
+    home/living/intruder {"count":n} + home/living/snapshot 을 보낸다(intruder_cooldown_sec 마다 한 번).
 """
 import argparse
 import base64
@@ -41,6 +43,11 @@ class LivingNode:
         self.window_sec = cfg.get("window_sec", 10)
         self.max_window_sec = cfg.get("max_window_sec", 15)
         self.warm_sec = cfg.get("warm_sec", 5)
+        away = cfg.get("away", {})
+        self.away_grace_sec = away.get("grace_sec", 30)      # 외출 누르고 나갈 시간
+        self.away_cooldown_sec = away.get("cooldown_sec", 10)
+        self.away_fps = away.get("fps", 5)                   # 외출 감시 중 검출 횟수(초당)
+        self.away_confirm = away.get("confirm", 2)           # 연속 몇 번 보여야 경보(헛검출 한 장은 무시)
 
         self.detector = make_detector(cfg["detector"])   # 모델 로딩은 오래 걸려서 처음 한 번만
         self.node = Node("living")
@@ -54,10 +61,15 @@ class LivingNode:
         self.count_start = self.count_until = 0.0
         self.warm_until = 0.0
         self.last_counter = None       # 마지막으로 센 결과(snapshot 용)
+        self.away_from = None          # 외출 감시 시작 시각(monotonic). None 이면 외출 아님
+        self.last_intruder = -1e9
+        self.last_detect = 0.0
+        self.away_hits = 0
         self._stop = threading.Event()
 
         self.node.on("home/cmd/living/camera")(self._on_camera_cmd)
         self.node.on("home/alert")(self._on_alert)
+        self.node.on("home/state/mode")(self._on_mode)
 
     # ---------- MQTT·아두이노 콜백 (빨리 끝내야 함: 무거운 일은 카메라 스레드로) ----------
 
@@ -69,6 +81,9 @@ class LivingNode:
         if msg.get("type") == "tailgate":
             self.cmds.put(("snapshot", msg))
             self.arduino.beep(3)
+
+    def _on_mode(self, msg, topic):
+        self.cmds.put(("mode", msg))
 
     def _on_pir(self, state):
         log.info("PIR %s", state)
@@ -103,6 +118,8 @@ class LivingNode:
             now = time.monotonic()
             if self.counter is not None:
                 self._count_step(now)
+            elif self._away_on(now):
+                self._away_step(now)
             elif self.cam is not None:
                 if now >= self.warm_until:
                     log.info("예열 시간 끝, 카메라 끔")
@@ -115,10 +132,14 @@ class LivingNode:
         if kind == "snapshot":
             self._send_snapshot()
             return
+        if kind == "mode":
+            self._set_mode(msg.get("mode"), now)
+            return
         if not msg.get("on", 1):
             if self.counter is not None:
                 self._finish()
-            self._close_camera()
+            if not self._away_on(now):     # 외출 감시 중에는 카메라를 끄지 않는다
+                self._close_camera()
             return
         if not self._open_camera():
             return
@@ -158,7 +179,7 @@ class LivingNode:
             if near and now - self.count_start < self.max_window_sec:
                 return
             self._finish()
-            if time.monotonic() >= self.warm_until:
+            if time.monotonic() >= self.warm_until and not self._away_on(now):
                 self._close_camera()
 
     def _finish(self):
@@ -180,6 +201,55 @@ class LivingNode:
                 imgs.append({"id": tid, "img": base64.b64encode(buf).decode()})
         self.node.publish("home/living/snapshot", {"imgs": imgs})
         log.info("사진 %s장 전송", len(imgs))
+
+    # ---------- 외출 감시 ----------
+
+    def _away_on(self, now):
+        return self.away_from is not None and now >= self.away_from
+
+    def _set_mode(self, mode, now):
+        if mode == "away":
+            if self.away_from is None:
+                self.away_from = now + self.away_grace_sec
+                log.info("외출 모드: %s초 뒤부터 감시", self.away_grace_sec)
+        elif self.away_from is not None:
+            log.info("외출 모드 끝 (%s)", mode)
+            self.away_from = None
+            if self.counter is None and now >= self.warm_until:
+                self._close_camera()
+
+    def _away_step(self, now):
+        """외출 중: 카메라를 켜 두고 사람이 보이면 침입 경보. 인원 세는 동안(문 열림 처리)에는 쉰다."""
+        if not self._open_camera():
+            time.sleep(1)                  # 카메라 오류면 1초 뒤 다시
+            return
+        if now - self.last_detect < 1.0 / self.away_fps:
+            self.cam.cap.grab()
+            return
+        self.last_detect = now
+        frame = self.cam.read()
+        if frame is None:
+            return
+        boxes = self.detector.detect(frame)
+        self.away_hits = self.away_hits + 1 if boxes else 0
+        if self.away_hits < self.away_confirm or now - self.last_intruder < self.away_cooldown_sec:
+            return
+        self.last_intruder = now
+        self.node.publish("home/living/intruder", {"count": len(boxes)})
+        log.warning("외출 중 사람 %s명 감지, 침입 경보", len(boxes))
+        self._send_frame(frame, boxes)
+        self.arduino.beep(3)
+
+    def _send_frame(self, frame, boxes):
+        """침입 때 사진: 화면 전체에 사람 상자를 그려서 한 장."""
+        img = frame.copy()
+        for b in boxes:
+            x1, y1, x2, y2 = map(int, b[:4])
+            cv2.rectangle(img, (x1, y1), (x2, y2), (0, 0, 255), 2)
+        q = self.cfg.get("snapshot_quality", 70)
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, q])
+        if ok:
+            self.node.publish("home/living/snapshot", {"imgs": [{"id": 0, "img": base64.b64encode(buf).decode()}]})
 
     # ---------- 카메라 ----------
 

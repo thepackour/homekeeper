@@ -28,6 +28,12 @@
   "window_sec": 10,
   "max_window_sec": 15,
   "warm_sec": 5,
+  "away": {
+    "grace_sec": 30,
+    "cooldown_sec": 10,
+    "fps": 5,
+    "confirm": 2
+  },
   "dark_lux": null,
   "snapshot_quality": 70,
   "arduino": {
