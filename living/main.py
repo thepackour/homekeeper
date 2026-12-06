@@ -44,7 +44,7 @@ class LivingNode:
         self.max_window_sec = cfg.get("max_window_sec", 15)
         self.warm_sec = cfg.get("warm_sec", 5)
         away = cfg.get("away", {})
-        self.away_grace_sec = away.get("grace_sec", 30)      # 외출 누르고 나갈 시간
+        self.away_grace_sec = away.get("grace_sec", 5)      # 외출 누르고 나갈 시간
         self.away_cooldown_sec = away.get("cooldown_sec", 10)
         self.away_fps = away.get("fps", 5)                   # 외출 감시 중 검출 횟수(초당)
         self.away_confirm = away.get("confirm", 2)           # 연속 몇 번 보여야 경보(헛검출 한 장은 무시)
