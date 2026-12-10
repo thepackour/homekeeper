@@ -25,6 +25,7 @@
 | LWT | `{"alive":0}` |
 | 토픽 | `home/status/door`, `living`, `hub`, `wallpad` |
 | 이어받기 | hub 3초 끊기면 door가 이어받음 |
+| 복귀 | hub가 10초 이상 안정되면 `home/cmd/broker` 로 노드들을 주 브로커로 불러옴. 그 전에 예비의 `home/state/judge` 가 `door` 면 예비의 상태(mode, occupancy, suspicion)를 이어받고 예비에 `judge` 를 `hub` 로 남김 |
 
 ### ① 현관 → 허브
 | 토픽 | 내용 | 페이로드 예시 | 비고 |
@@ -48,13 +49,14 @@
 ### ③ 허브 → 전체(retain)
 | 토픽 | 내용 | 페이로드 예시 | 비고 |
 |---|---|---|---|
-| `home/state/mode` | | `{"mode":"home"}` | home / away / sleep |
+| `home/state/mode` | | `{"mode":"home"}` | home / away / sleep. 외출 준비 30초 동안은 `{"mode":"away","until":<끝 시각>}` |
 | `home/state/occupancy` | 집 안 인원 | `{"n":2}` | |
-| `home/state/suspicion` | 의심 단계 | `{"level":0}` | |
+| `home/state/suspicion` | 의심 단계 | `{"level":0}` | 원인 `reason` 같이 감 (예: `{"level":3,"reason":"tailgate"}`) |
 | `home/state/risk` | 점수 요소 | `{"away":1,"loiter_until":...}` | |
 | `home/state/judge` | 판단 담당 | `{"node":"hub"}` | |
 | `home/alert` | 경보 | `{"level":3,"type":"tailgate"}` | retain 아님 |
 | `home/cmd/living/camera` | 카메라 켜기 | `{"on":1,"sec":10}` | |
+| `home/cmd/broker` | 브로커 복귀 | `{"use":0}` | retain 아님. 허브가 복구되면 예비 브로커에 보냄. 받은 노드는 주 브로커로 돌아감 |
 
 ### ④ 월패드, 폰 → 허브 (이 둘만 발행 가능)
 | 토픽 | 내용 | 페이로드 예시 | 비고 |

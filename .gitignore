@@ -7,3 +7,6 @@ captures/
 .cache/
 sweep.csv
 results.csv
+hub/hub_secret.json
+hub/homekeeper.db
+hub/arduino_c/.pio/

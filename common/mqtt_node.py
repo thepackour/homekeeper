@@ -35,6 +35,8 @@ SECRETS_PATH = COMMON_DIR / "secrets.json"  # git에 올리지 않음
 RETAIN_PREFIXES = ("home/state/", "home/status/")
 # 규약: 살아 있음 신호만 QoS 0, 나머지(상태·경보·명령)는 1
 QOS0_PREFIXES = ("home/status/",)
+# 규약: 허브가 보내는 브로커 복귀 명령 {"use": 0}. 모든 노드가 받아서 그 브로커로 옮긴다
+BROKER_CMD_TOPIC = "home/cmd/broker"
 
 
 def load_config(path=CONFIG_PATH):
@@ -73,7 +75,7 @@ class Node:
         self.heartbeat_sec = self.config.get("heartbeat_sec", 1)
         self.status_topic = f"home/status/{name}"
 
-        self._handlers = []          # (토픽 필터, 함수)
+        self._handlers = [(BROKER_CMD_TOPIC, self._on_broker_cmd)]   # (토픽 필터, 함수)
         self._lock = threading.Lock()
         self._switch_lock = threading.Lock()
         self._connected = threading.Event()
@@ -154,11 +156,23 @@ class Node:
         with self._switch_lock:
             if index == self.broker_index and self._connected.is_set():
                 return
+            was_connected = self._connected.is_set()
+            self._connected.clear()   # 살아 있음 신호부터 멈춘다 (아래 alive:0 뒤에 alive:1 이 다시 나가지 않게)
+            if was_connected:
+                # 붙어 있던 브로커를 떠날 때는 LWT 가 안 나가므로 직접 알린다 (alive:1 이 남지 않게)
+                try:
+                    self._client.publish(self.status_topic,
+                                         json.dumps({"alive": 0, "t": round(time.time(), 3)}),
+                                         qos=1, retain=True).wait_for_publish(1)
+                except Exception:
+                    pass
             self._client.loop_stop()
             try:
                 self._client.disconnect()
             except Exception:
                 pass
+            # 새 브로커에 붙기 전까지는 '끊긴 상태'. 주 브로커로 돌아갔는데 못 붙으면 다시 예비로 넘어간다
+            self._lost_at = time.monotonic()
             self._client = self._make_client()
             self._connect(index)
         if self.on_broker_change:
@@ -214,6 +228,8 @@ class Node:
         except (UnicodeDecodeError, json.JSONDecodeError):
             log.warning("[%s] JSON 아님, 무시: %s", self.name, message.topic)
             return
+        if message.retain and message.topic == BROKER_CMD_TOPIC:
+            return   # 복귀 명령은 그때 한 번만. 브로커에 남은 값으로는 움직이지 않는다
         with self._lock:
             handlers = [f for flt, f in self._handlers if mqtt.topic_matches_sub(flt, message.topic)]
         for func in handlers:
@@ -221,6 +237,17 @@ class Node:
                 func(msg, message.topic)
             except Exception:
                 log.exception("[%s] 핸들러 오류: %s", self.name, message.topic)
+
+    def _on_broker_cmd(self, msg, topic):
+        """허브가 보낸 브로커 복귀 명령. {"use": 0} 이면 주 브로커로 돌아간다."""
+        use = msg.get("use")
+        if not isinstance(use, int) or isinstance(use, bool) or not 0 <= use < len(self.brokers):
+            return
+        if use == self.broker_index:
+            return
+        log.info("[%s] 브로커 복귀 명령 → %s", self.name, self.brokers[use]["host"])
+        # MQTT 콜백 안에서 바로 바꾸면 자기 자신을 기다리게 되므로 스레드를 따로 띄운다
+        threading.Thread(target=self.switch_broker, args=(use,), daemon=True).start()
 
     def _heartbeat_loop(self):
         while not self._stop.wait(self.heartbeat_sec):
@@ -230,8 +257,9 @@ class Node:
     def _watch_loop(self):
         """주 브로커가 failover_sec 이상 끊기면 예비로 넘어간다.
 
-        예비로 넘어간 뒤에는 자동으로 돌아가지 않는다(노드마다 제각각 돌아가
-        브로커가 둘로 갈라지는 것을 막기 위해). 되돌릴 때는 switch_broker(0).
+        예비로 넘어간 뒤에는 혼자서 돌아가지 않는다(노드마다 제각각 돌아가
+        브로커가 둘로 갈라지는 것을 막기 위해). 허브가 복구되면 home/cmd/broker
+        {"use": 0} 를 보내고, 받은 노드들이 한꺼번에 주 브로커로 돌아간다.
         """
         while not self._stop.wait(0.5):
             if self._connected.is_set() or self.broker_index != 0 or len(self.brokers) < 2:

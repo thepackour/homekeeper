@@ -16,6 +16,8 @@ user hub
 topic write home/state/#
 topic write home/alert
 topic write home/cmd/living/#
+# 허브 복구 후 노드들을 주 브로커로 불러오는 명령 (허브만)
+topic write home/cmd/broker
 
 # 명령은 월패드와 폰만
 user wallpad
