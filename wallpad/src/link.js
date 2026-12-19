@@ -24,6 +24,7 @@ const SUBSCRIBE = [
   TOPICS.doorAuth,
   TOPICS.doorPwfail,
   TOPICS.status,
+  TOPICS.cmdBroker
 ]
 
 const decoder = new TextDecoder()
@@ -167,6 +168,11 @@ export class Link {
         return
       }
       if (data === null || typeof data !== 'object') return
+      if (topic === TOPICS.cmdBroker) {
+         // 브로커에 남은 값(retain)으로는 움직이지 않는다
+          if (!packet.retain && Number.isInteger(data.use) && data.use !== this.index) this.switchBroker(data.use)
+          return
+      } 
       this.on.message(topic, data, packet.retain)
     })
   }

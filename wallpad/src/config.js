@@ -36,6 +36,7 @@ export const TOPICS = {
   doorAuth: 'home/door/auth', // {"result":"ok|fail","method":"card+pw","face":"match","score":2} 인증 결과
   doorPwfail: 'home/door/pwfail', // {"count":2} 현관 비밀번호 틀림
   status: 'home/status/+', // {"alive":1} 1초마다, 끊기면 LWT {"alive":0}
+  cmdBroker: 'home/cmd/broker', // {"use":0} 허브가 보내는 브로커 복귀 명령
 
   // 보내는 것 (월패드, 폰만 보낼 수 있음. QoS 1)
   cmdMode: 'home/cmd/mode', // {"mode":"away"}
