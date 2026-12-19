@@ -27,6 +27,7 @@ const initialState = {
   mode: null, // {value, at}
   occupancy: null, // {n, at}
   level: null, // 0~3, home/state/suspicion 값만 따른다
+  reason: '', // 의심 단계의 원인 (tailgate, intrusion, loiter ...). 같은 메시지의 reason
   judge: null, // 'hub' | 'door' ...
   door: { open: null, loiter: null, visitor: null, auth: null }, // auth: 마지막 인증 {ok, method, face, score, at}
   nodes: {}, // {door: {alive, seen}}
@@ -122,13 +123,15 @@ function onMessage(state, { topic, data, retained, at }) {
     case TOPICS.suspicion: {
       const level = Number(data.level)
       if (![0, 1, 2, 3].includes(level)) return state
-      let next = { ...state, level }
+      const reason = String(data.reason ?? '')
+      let next = { ...state, level, reason }
       if (state.pending.dismiss && level < DISMISS_FROM) {
         next = addLog({ ...next, pending: { ...next.pending, dismiss: null } }, at, 'info', '허브가 경보 해제를 확정')
       }
-      if (!live || state.level === level) return next
+      if (!live || (state.level === level && state.reason === reason)) return next
       if (level === 0) return state.level == null ? next : addLog(next, at, 'info', '의심 단계 0: 정상으로 돌아옴')
-      return addLog(next, at, level === 3 ? 'alarm' : 'warn', `의심 단계 ${level}: ${LEVELS[level].title}`)
+      const why = ALERT_TYPES[reason] ? ` (${ALERT_TYPES[reason]})` : ''
+      return addLog(next, at, level === 3 ? 'alarm' : 'warn', `의심 단계 ${level}: ${LEVELS[level].title}${why}`)
     }
     case TOPICS.judge: {
       const node = String(data.node ?? '')

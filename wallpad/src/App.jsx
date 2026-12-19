@@ -3,7 +3,7 @@ import { useHome } from './useHome'
 import { Login, Settings } from './Login'
 import { PinChange, PinPad } from './PinPad'
 import { loadBrokers, loadLogin, saveBrokers, saveLogin } from './saved'
-import { AUTH_METHOD, DISMISS_FROM, FACE, LEVELS, LOITER, MODES, NODES, RISK_RULE, label, riskStep } from './config'
+import { ALARM_NOTES, ALERT_TYPES, AUTH_METHOD, DISMISS_FROM, FACE, LEVELS, LOITER, MODES, NODES, RISK_RULE, label, riskStep } from './config'
 
 const fmtTime = (d) =>
   d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false })
@@ -228,6 +228,11 @@ function StatusBand({ home, online, onDismiss }) {
     kicker = `의심 단계 ${lv}`
     title = LEVELS[lv].title
     note = LEVELS[lv].note
+    if (lv === 3 && home.reason) {
+      // 경보 종류는 허브가 준 reason 으로. 모르는 종류면 이름만 붙인다
+      title = `경보 · ${ALERT_TYPES[home.reason] ?? home.reason}`
+      note = ALARM_NOTES[home.reason] ?? note
+    }
   }
   const canDismiss = online && lv >= DISMISS_FROM
 

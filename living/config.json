@@ -7,11 +7,11 @@
     "exposure_table": []
   },
   "detector": {
-    "type": "yolo",
+    "type": "effdet",
     "yolo_model": "living/models/yolo11n.onnx",
     "effdet_model": "living/models/efficientdet_lite0_rpi.onnx",
     "imgsz": 320,
-    "conf": 0.3,
+    "conf": 0.5,
     "target": "person"
   },
   "tracker": {
@@ -20,8 +20,8 @@
     "max_look": 0.5
   },
   "line": {
-    "x": 0.6,
-    "in_dir": "right",
+    "x": 0.5,
+    "in_dir": "left",
     "margin": 0.03,
     "emerge_zone": 0.4,
     "near": 0.05,
@@ -31,6 +31,12 @@
   "window_sec": 10,
   "max_window_sec": 15,
   "warm_sec": 5,
+  "away": {
+    "grace_sec": 30,
+    "cooldown_sec": 10,
+    "fps": 5,
+    "confirm": 2
+  },
   "dark_lux": null,
   "snapshot_quality": 70,
   "arduino": {
